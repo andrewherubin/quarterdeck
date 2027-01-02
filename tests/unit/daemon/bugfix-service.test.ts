@@ -85,7 +85,8 @@ describe("daemon bugfix service", () => {
     expect(task.goal).toContain(`fix/qd-${diagnostic.id.slice(0, 8)}`);
     expect(task.goal).toContain("gh pr create");
     expect(task.goal).toContain("npm run typecheck");
-    expect(task.goal).toContain("Do not disturb");
+    expect(task.goal).toContain("Stage ONLY the files you modified");
+    expect(task.goal).toContain("CI passing is required");
     expect(task.goal).toContain("search the logs as needed");
     expect(task.goal).toContain("logs are NOT bundled");
     expect(task.goal).toContain("agentos logs");

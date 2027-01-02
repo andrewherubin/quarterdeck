@@ -512,7 +512,7 @@ export class Executor {
         "",
         "Execution constraints (required for this task):",
         "- This is a read-only/analysis task. Do NOT commit, push, create branches, or open PRs unless the user/task explicitly asked for code changes.",
-        "- Inspect `git status` first and do not disturb or revert pre-existing unrelated changes.",
+        "- Inspect `git status` first. Do not commit or push files you did not modify. CI passing is required for PRs regardless of whether you introduced the failure.",
       );
       if (!placeholder) {
         lines.push(`- You are in an isolated git worktree on branch \`${branch}\`. Do not switch branches.`);
@@ -526,7 +526,7 @@ export class Executor {
     lines.push(
       "",
       "Git and PR requirements (required for this task):",
-      "- Inspect `git status` first. Do not disturb, revert, or commit pre-existing unrelated changes; stage ONLY the files you changed.",
+      "- Inspect `git status` first. Stage ONLY the files you modified. Do not commit unrelated files. CI passing is required for PRs regardless of whether you introduced the failure.",
     );
     if (placeholder) {
       lines.push(

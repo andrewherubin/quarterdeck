@@ -210,7 +210,7 @@ export function buildBugfixPrompt(args: BuildBugfixPromptArgs): string {
   if (args.createPR) {
     lines.push(
       "Git and PR requirements (required for this task):",
-      "- Inspect `git status` first. Do not disturb, revert, or commit pre-existing unrelated changes; stage ONLY the files you changed.",
+      "- Inspect `git status` first. Stage ONLY the files you modified. Do not commit unrelated files. CI passing is required for PRs regardless of whether you introduced the failure.",
       `- Create a new branch from the current HEAD: \`git switch -c ${branch}\` (or \`git checkout -b ${branch}\`).`,
       `- Commit with a conventional message, e.g. \`fix: ${args.title}\`.`,
       "- Never force-push and never rewrite history.",
