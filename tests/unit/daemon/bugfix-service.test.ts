@@ -79,6 +79,12 @@ describe("daemon bugfix service", () => {
     expect(task.agent).toBe("coder");
     expect(task.title).toBe("Fix: Tasks fail immediately on spawn");
 
+    // Acceptance criteria includes addTests requirement.
+    const acceptance = JSON.parse(task.acceptance);
+    expect(acceptance.prRequired).toBe(true);
+    expect(acceptance.testsPass).toBe(true);
+    expect(acceptance.addTests).toBe(true);
+
     // Prompt has workflow/safety instructions and points to logs search (no bundled log dump).
     expect(task.goal).toContain(diagnostic.id);
     expect(task.goal).toContain(bundlePath);
@@ -92,6 +98,10 @@ describe("daemon bugfix service", () => {
     expect(task.goal).toContain("--level warn");
     expect(task.goal).toContain("/api/logs?");
     expect(task.goal).toContain(logs.dir);
+    // Test requirement is explicit, not soft.
+    expect(task.goal).toContain("Add a focused regression test");
+    expect(task.goal).toContain("tests added");
+    expect(task.goal).not.toContain("whenever feasible");
     // Raw log payload should not be inlined in the prompt.
     expect(task.goal).not.toContain("spawn failed");
     expect(task.goal).not.toContain("Task execution failed");

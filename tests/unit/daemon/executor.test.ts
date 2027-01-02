@@ -265,7 +265,7 @@ describe("executor", () => {
         projectPath: repo,
         goal: "fix the bug",
         agent: "coder",
-        acceptance: { prRequired: true, testsPass: true },
+        acceptance: { prRequired: true, testsPass: true, addTests: true },
       });
 
       const captured: string[] = [];
@@ -283,6 +283,7 @@ describe("executor", () => {
       const prompt = captured[0];
       expect(prompt).toContain("PR creation is required");
       expect(prompt).toContain("All tests must pass");
+      expect(prompt).toContain("add tests to confirm the fix works");
       expect(prompt).toContain("fix the bug");
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
