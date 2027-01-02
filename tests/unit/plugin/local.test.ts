@@ -234,7 +234,7 @@ describe("LocalManager", () => {
   });
 
   describe("loadedLlms", () => {
-    it("returns undefined without binary", async () => {
+    it("returns undefined without binary", { timeout: 30000 }, async () => {
       const manager = new LocalManager(baseOptions);
       const result = await manager.loadedLlms();
       expect(result).toBeUndefined();

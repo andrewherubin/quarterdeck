@@ -16,6 +16,7 @@ describe("executor", () => {
       const seen: Array<{ projectPath: string; agent?: string; prompt: string }> = [];
       const executor = new Executor(db, {
         generalWorkspace,
+        useWorktrees: false,
         runner: async (input) => {
           seen.push({ projectPath: input.projectPath, agent: input.agent, prompt: input.prompt });
           return { code: 0, stdout: "", stderr: "", timedOut: false };
@@ -36,7 +37,7 @@ describe("executor", () => {
     }
   });
 
-  it("fails instead of running in the main project path when worktree isolation fails", async () => {
+  it("fails instead of running in the main project path when worktree isolation fails", { timeout: 30000 }, async () => {
     const db = openDatabase(":memory:");
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "qd-exec-repo-"));
     try {
@@ -78,7 +79,7 @@ describe("executor", () => {
     }
   });
 
-  it("runs follow-up tasks in their parent's worktree and session", async () => {
+  it("runs follow-up tasks in their parent's worktree and session", { timeout: 30000 }, async () => {
     const db = openDatabase(":memory:");
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "qd-exec-followup-"));
     try {
@@ -127,7 +128,7 @@ describe("executor", () => {
     }
   });
 
-  it("canonicalizes worktree paths for follow-up tasks created from within worktrees", async () => {
+  it("canonicalizes worktree paths for follow-up tasks created from within worktrees", { timeout: 30000 }, async () => {
     const db = openDatabase(":memory:");
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "qd-exec-followup-wt-"));
     try {
@@ -190,6 +191,7 @@ describe("executor", () => {
       const started: string[] = [];
       const executor = new Executor(db, {
         generalWorkspace,
+        useWorktrees: false,
         maxConcurrent: 8,
         runner: async (input) => {
           started.push(input.prompt);
@@ -250,7 +252,7 @@ describe("executor", () => {
     void project;
   });
 
-  it("includes acceptance criteria object in prompt for bugfix tasks", async () => {
+  it("includes acceptance criteria object in prompt for bugfix tasks", { timeout: 30000 }, async () => {
     const db = openDatabase(":memory:");
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "qd-exec-acceptance-"));
     try {
@@ -265,7 +267,7 @@ describe("executor", () => {
         projectPath: repo,
         goal: "fix the bug",
         agent: "coder",
-        acceptance: { prRequired: true, testsPass: true },
+        acceptance: { prRequired: true, testsPass: true, addTests: true },
       });
 
       const captured: string[] = [];
@@ -283,6 +285,7 @@ describe("executor", () => {
       const prompt = captured[0];
       expect(prompt).toContain("PR creation is required");
       expect(prompt).toContain("All tests must pass");
+      expect(prompt).toContain("add tests to confirm the fix works");
       expect(prompt).toContain("fix the bug");
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });

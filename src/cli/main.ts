@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { formatErrorForUser } from "../daemon/error-handling.js";
 
 const DEFAULT_BASE_URL = process.env.AGENT_PLATFORM_URL || "http://127.0.0.1:4097";
 
@@ -7,11 +8,6 @@ type Json = Record<string, unknown>;
 
 function out(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
-}
-
-function fail(message: string, extra?: Json): never {
-  console.error(JSON.stringify({ error: message, ...extra }));
-  process.exit(1);
 }
 
 function usage(): string {
@@ -50,10 +46,18 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
         ...(init?.body ? { "content-type": "application/json" } : {}),
         ...(init?.headers ?? {}),
       },
+      signal: AbortSignal.timeout(30000), // 30 second timeout for all requests
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    fail("daemon_unreachable", { message, url: DEFAULT_BASE_URL });
+    const userError = formatErrorForUser(error);
+    console.error(`Error: ${userError.message}`);
+    if (userError.details) {
+      console.error(`Details: ${userError.details}`);
+    }
+    if (userError.suggestion) {
+      console.error(`Hint: ${userError.suggestion}`);
+    }
+    process.exit(1);
   }
 
   const text = await res.text();
@@ -67,12 +71,20 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   }
 
   if (!res.ok) {
-    fail("request_failed", {
-      status: res.status,
-      statusText: res.statusText,
-      path,
-      body,
-    });
+    // Extract user-friendly error from response body
+    let errorMessage = `Request failed with status ${res.status} ${res.statusText}`;
+    if (body && typeof body === "object" && "message" in body) {
+      errorMessage = String(body.message);
+    }
+    const userError = formatErrorForUser(new Error(errorMessage));
+    console.error(`Error: ${userError.message}`);
+    if (userError.details) {
+      console.error(`Details: ${userError.details}`);
+    }
+    if (userError.suggestion) {
+      console.error(`Hint: ${userError.suggestion}`);
+    }
+    process.exit(1);
   }
   return body;
 }
@@ -136,7 +148,9 @@ function parseTime(value: string | boolean | undefined, flagName: string): numbe
     const n = Number(raw);
     return n >= 1e11 ? n : Date.now() - n * 3_600_000;
   }
-  fail(`invalid_${flagName}`, { value, usage: "use e.g. 24h, 7d, 45m, 30s, 500ms, or epoch ms" });
+  console.error(`Error: Invalid value for --${flagName}: ${value}`);
+  console.error(`Hint: Use formats like 24h, 7d, 45m, 30s, 500ms, or epoch milliseconds`);
+  process.exit(1);
 }
 
 function logQueryParams(flags: Record<string, string | boolean>): URLSearchParams {
@@ -153,7 +167,11 @@ function logQueryParams(flags: Record<string, string | boolean>): URLSearchParam
   if (q) params.set("q", q);
   const limitRaw = asString(flags.limit);
   if (limitRaw !== undefined) {
-    if (!/^\d+$/.test(limitRaw.trim())) fail("invalid_limit", { value: limitRaw, usage: "positive integer" });
+    if (!/^\d+$/.test(limitRaw.trim())) {
+      console.error(`Error: Invalid value for --limit: ${limitRaw}`);
+      console.error("Hint: Use a positive integer");
+      process.exit(1);
+    }
     params.set("limit", limitRaw.trim());
   }
   return params;
@@ -185,9 +203,9 @@ async function cmdBugfix(argv: string[]): Promise<void> {
   const description = _.join(" ").trim();
   const title = asString(flags.title);
   if (!description && !title) {
-    fail("missing_description", {
-      usage: 'agentos bugfix "<description>" [--title <title>] [--since 24h] [--level warn] [--project <path>] [--no-pr] [--wait]',
-    });
+    console.error("Error: Missing description or title");
+    console.error("Hint: Usage: agentos bugfix \"<description>\" [--title <title>] [--since 24h] [--level warn] [--project <path>] [--no-pr] [--wait]");
+    process.exit(1);
   }
   const payload: Record<string, unknown> = { createPR: flags["no-pr"] !== true };
   if (description) payload.description = description;
@@ -204,7 +222,11 @@ async function cmdBugfix(argv: string[]): Promise<void> {
   if (q) payload.q = q;
   const limitRaw = asString(flags.limit);
   if (limitRaw !== undefined) {
-    if (!/^\d+$/.test(limitRaw.trim())) fail("invalid_limit", { value: limitRaw, usage: "positive integer" });
+    if (!/^\d+$/.test(limitRaw.trim())) {
+      console.error(`Error: Invalid value for --limit: ${limitRaw}`);
+      console.error("Hint: Use a positive integer");
+      process.exit(1);
+    }
     payload.limit = Number(limitRaw);
   }
   const project = asString(flags.project);
@@ -246,7 +268,11 @@ async function cmdRun(argv: string[]): Promise<void> {
   const model = asString(flags.model);
   const wait = flags.wait === true;
 
-  if (!prompt) fail("missing_prompt", { usage: 'agentos run "<prompt>" [--project <path>] [--agent <name>] [--model provider/model] [--wait]' });
+  if (!prompt) {
+    console.error("Error: Missing prompt");
+    console.error("Hint: Usage: agentos run \"<prompt>\" [--project <path>] [--agent <name>] [--model provider/model] [--wait]");
+    process.exit(1);
+  }
 
   const payload: Record<string, unknown> = {
     goal: prompt,
@@ -296,21 +322,33 @@ async function cmdTaskList(argv: string[]): Promise<void> {
 
 async function cmdTaskShow(argv: string[]): Promise<void> {
   const id = argv[0];
-  if (!id) fail("missing_task_id", { usage: "agentos task show <id>" });
+  if (!id) {
+    console.error("Error: Missing task ID");
+    console.error("Hint: Usage: agentos task show <id>");
+    process.exit(1);
+  }
   const body = await request(`/api/tasks/${encodeURIComponent(id)}`);
   out(body);
 }
 
 async function cmdTaskCancel(argv: string[]): Promise<void> {
   const id = argv[0];
-  if (!id) fail("missing_task_id", { usage: "agentos task cancel <id>" });
+  if (!id) {
+    console.error("Error: Missing task ID");
+    console.error("Hint: Usage: agentos task cancel <id>");
+    process.exit(1);
+  }
   const body = await request(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" });
   out(body);
 }
 
 async function cmdTaskRetry(argv: string[]): Promise<void> {
   const id = argv[0];
-  if (!id) fail("missing_task_id", { usage: "agentos task retry <id>" });
+  if (!id) {
+    console.error("Error: Missing task ID");
+    console.error("Hint: Usage: agentos task retry <id>");
+    process.exit(1);
+  }
   const body = await request(`/api/tasks/${encodeURIComponent(id)}/retry`, { method: "POST" });
   out(body);
 }
@@ -401,10 +439,19 @@ async function main(): Promise<void> {
     return;
   }
 
-  fail("unknown_command", { command: cmd, usage: usage() });
+  console.error(`Error: Unknown command '${cmd}'`);
+  console.error("Hint: Run 'agentos help' for available commands");
+  process.exit(1);
 }
 
 void main().catch((error) => {
-  const message = error instanceof Error ? error.message : String(error);
-  fail("unexpected_error", { message });
+  const userError = formatErrorForUser(error);
+  console.error(`Error: ${userError.message}`);
+  if (userError.details) {
+    console.error(`Details: ${userError.details}`);
+  }
+  if (userError.suggestion) {
+    console.error(`Hint: ${userError.suggestion}`);
+  }
+  process.exit(1);
 });

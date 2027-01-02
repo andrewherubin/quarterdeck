@@ -31,6 +31,7 @@ import {
 } from "../core/types.js";
 import { estimateRequestTokens, fitsContext } from "../core/estimate.js";
 import { pruneRequestContext } from "../core/context.js";
+import { now, logIfSlow } from "../core/perf-timing.js";
 
 export interface PromptEventLike {
   sessionID: string;
@@ -292,8 +293,9 @@ export class SmartRouter {
   }
 
   private async refreshCandidates(force = false): Promise<Candidate[]> {
-    const now = this.now();
-    if (!force && this.candidates.length > 0 && now - this.candidatesAt < this.config.refreshMs) {
+    const start = now();
+    const nowMs = this.now();
+    if (!force && this.candidates.length > 0 && nowMs - this.candidatesAt < this.config.refreshMs) {
       return this.candidates;
     }
     if (this.refreshing) return this.refreshing;
@@ -325,6 +327,8 @@ export class SmartRouter {
           `debug inventory models=${models.length} candidates=${normalized.length} free=${normalized.filter((c) => c.tier === 0).length} local=${normalized.filter((c) => c.local).length} paidAllowed=${this.config.allowPaid}`,
         );
       }
+      const elapsed = now() - start;
+      logIfSlow("refreshCandidates", elapsed, 100);
       return normalized;
     })();
     try {
@@ -364,12 +368,13 @@ export class SmartRouter {
     session: SessionRouting,
     analysis: PromptAnalysis,
   ): Promise<{ chosen: RankedCandidate; pool: RankedCandidate[]; cooledOnly: boolean } | undefined> {
+    const start = now();
     const candidates = (await this.refreshCandidates()).filter((candidate) => this.isEligible(candidate));
     const localFailures = new Set<string>();
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const excludeKeys = new Set<string>([...session.excluded, ...localFailures]);
-      const now = this.now();
-      const base = { now, allowPaid: this.config.allowPaid, excludeKeys };
+      const nowMs = this.now();
+      const base = { now: nowMs, allowPaid: this.config.allowPaid, excludeKeys };
       let pool = rankCandidates(candidates, analysis, this.state, { ...base, onlyNotCooling: true });
       let cooledOnly = false;
       if (pool.length === 0) {
@@ -392,6 +397,7 @@ export class SmartRouter {
           continue;
         }
       }
+      logIfSlow("choose", now() - start, 10);
       return { chosen, pool, cooledOnly };
     }
     return undefined;
@@ -534,18 +540,15 @@ export class SmartRouter {
   }
 
   async onPrompt(event: PromptEventLike): Promise<void> {
+    const start = now();
     if (!this.config.enabled || !event?.sessionID) return;
     await this.ensureStateLoaded();
-    const now = this.now();
+    const nowMs = this.now();
     const prompt = event.prompt ?? {};
     const text = typeof prompt.text === "string" ? prompt.text : "";
     const files: PromptFileLike[] = Array.isArray(prompt.files) ? (prompt.files as PromptFileLike[]) : [];
     const snapshot = await this.safeGetSession(event.sessionID);
     const { isSubagent } = extractSubagentTask(text);
-    // A session is only a routed "subagent child" when its prompt carries the
-    // OpenCode subagent preamble. OpenCode's session.parentID is a session-graph
-    // artifact that can be present (or stale) for top-level sessions, and relying
-    // on it alone caused parent orchestrators to be misclassified as subagents.
     const isChild = isSubagent;
     const agent = snapshot?.agent;
     const analysis = analyzePrompt(text, {
@@ -563,7 +566,7 @@ export class SmartRouter {
         analysis,
         excluded: new Set<string>(),
         attempts: 0,
-        lastSeenAt: now,
+        lastSeenAt: nowMs,
         isChild,
         agent,
         lockedByKind: session?.lockedByKind,
@@ -571,11 +574,11 @@ export class SmartRouter {
       this.sessions.set(event.sessionID, session);
     } else if (session) {
       session.analysis = analysis;
-      session.lastSeenAt = now;
+      session.lastSeenAt = nowMs;
       session.isChild = isChild;
       session.agent = agent;
     }
-    this.trimSessions(now);
+    this.trimSessions(nowMs);
     const routing = session as SessionRouting;
 
     const currentId = snapshot?.model ? snapshot.model.id ?? snapshot.model.modelID : undefined;
@@ -600,7 +603,7 @@ export class SmartRouter {
         !!candidate &&
         this.isEligible(candidate) &&
         !routing.excluded.has(candidate.key) &&
-        !activeCooldown(this.state, candidate, now) &&
+        !activeCooldown(this.state, candidate, nowMs) &&
         (analysis.requiredInputModalities.length === 0 ||
           analysis.requiredInputModalities.every((m: string) => candidate.inputModalities.includes(m))) &&
         fitsContext(candidate, analysis.estimatedTokens, analysis.outputReserve);
@@ -616,7 +619,7 @@ export class SmartRouter {
     }
 
     if (!chosen && isChild) {
-      const intent = this.findIntent(analysis.taskText, agent, now);
+      const intent = this.findIntent(analysis.taskText, agent, nowMs);
       if (intent) {
         const candidates = await this.refreshCandidates();
         const candidate = candidates.find((entry) => entry.key === intent.modelKey);
@@ -624,7 +627,7 @@ export class SmartRouter {
           candidate &&
           this.isEligible(candidate) &&
           !routing.excluded.has(candidate.key) &&
-          !activeCooldown(this.state, candidate, now)
+          !activeCooldown(this.state, candidate, nowMs)
         ) {
           chosen = candidate;
           viaIntent = true;
@@ -649,7 +652,7 @@ export class SmartRouter {
 
     const nextKey = chosen.key;
     const switched = nextKey !== currentKey;
-    const cooled = cooledOnly || Boolean(activeCooldown(this.state, chosen, now));
+    const cooled = cooledOnly || Boolean(activeCooldown(this.state, chosen, nowMs));
     const action = switched ? (this.config.dryRun ? "plan" : "switch") : "keep";
     const detail = `kind=${analysis.kind}${isChild ? " child=true" : ""}${viaIntent ? " via=intent" : ""}${pinnedReason ? ` via=${pinnedReason}` : ""} model=${chosen.key} tier=${chosen.tierLabel}${switched && currentKey ? ` from=${currentKey}` : ""}${cooled ? " cooled=true" : ""}${routing.excluded.size ? ` excluded=${routing.excluded.size}` : ""} session=${shortSession(event.sessionID)} task=${quote(analysis.taskText)}`;
 
@@ -687,6 +690,8 @@ export class SmartRouter {
         .join(", ");
       this.log(`debug prompt candidates=${pool.length} top=[${top}] analysis=${quote(analysis.summary, 160)}`);
     }
+    
+    logIfSlow("onPrompt", now() - start, 20);
   }
 
   async onRetry(event: RetryEventLike): Promise<void> {

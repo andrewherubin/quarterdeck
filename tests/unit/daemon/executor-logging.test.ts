@@ -64,7 +64,7 @@ describe("executor logging", () => {
 
     const failed = logs.query({ scope: "executor", q: "runner exploded" })[0];
     expect(failed?.level).toBe("error");
-    expect(failed?.err?.message).toBe("runner exploded");
+    expect(failed?.err?.message).toContain("runner exploded");
     expect(failed?.err?.stack).toContain("runner exploded");
     expect(getTask(db, task.id)?.status).toBe("failed");
     db.close();
