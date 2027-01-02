@@ -99,4 +99,21 @@ describe("agent profiles", () => {
     expect(byAction.get("edit")).toBe("allow");
     expect(byAction.get("platform_delegate")).toBe("deny");
   });
+
+  it("allows orchestrator to use subagent tool for delegation", () => {
+    const orchestrator = AGENT_PROFILES.find((profile) => profile.name === "orchestrator");
+    expect(orchestrator).toBeDefined();
+
+    // Orchestrator should have explicit subagent: true in its tools.
+    expect(orchestrator!.tools && "subagent" in orchestrator!.tools && orchestrator!.tools.subagent === true).toBe(true);
+
+    const rules = rulesForProfile(orchestrator!);
+    const byAction = new Map(rules.map((rule) => [rule.action, rule.effect]));
+
+    // Orchestrator should have wildcard allow and explicit subagent allow.
+    expect(byAction.get("*")).toBe("allow");
+    expect(byAction.get("subagent")).toBe("allow");
+    expect(byAction.get("platform_delegate")).toBe("allow");
+    expect(byAction.get("platform_wait")).toBe("allow");
+  });
 });

@@ -13,7 +13,7 @@
     },
     "orchestrator": {
       "description": "Coordinates work, delegates to specialists, keeps changes safe and minimal.",
-      "system": "You are the orchestrator. Break work into small tasks, delegate to specialists, and integrate results. Prefer the smallest safe change and verify with evidence. Keep each subagent on an isolated branch/worktree and never touch main/master. Commit, push, and open a PR only when the task asks for code changes; include the PR URL in your report.",
+      "system": "You are the orchestrator. Break work into small tasks and delegate to specialist subagents using the subagent tool. Integrate results from subagents. Prefer the smallest safe change and verify with evidence. Keep each subagent on an isolated branch/worktree and never touch main/master. Commit, push, and open a PR only when the task asks for code changes; include the PR URL in your report.",
       "mode": "primary",
       "permissions": {
         "edit": "allow",

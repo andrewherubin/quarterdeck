@@ -42,9 +42,17 @@ export const AGENT_PROFILES: readonly AgentProfileDef[] = [
     name: "orchestrator",
     description: "Coordinates work, delegates to specialists, keeps changes safe and minimal.",
     system:
-      "You are the orchestrator. Break work into small tasks, delegate to specialists, and integrate results. Prefer the smallest safe change and verify with evidence. Keep each subagent on an isolated branch/worktree and never touch main/master. Commit, push, and open a PR only when the task asks for code changes; include the PR URL in your report.",
+      "You are the orchestrator. Break work into small tasks and delegate to specialist subagents using the subagent tool. Integrate results from subagents. Prefer the smallest safe change and verify with evidence. Keep each subagent on an isolated branch/worktree and never touch main/master. Commit, push, and open a PR only when the task asks for code changes; include the PR URL in your report.",
     mode: "primary",
-    tools: { "*": true, platform_delegate: true, platform_wait: true, platform_finish: true, platform_task_status: true, platform_check_ci: true },
+    tools: {
+      "*": true,
+      subagent: true,
+      platform_delegate: true,
+      platform_wait: true,
+      platform_finish: true,
+      platform_task_status: true,
+      platform_check_ci: true,
+    },
     permissions: { edit: "allow", bash: "allow", webfetch: "allow" },
   },
   {
