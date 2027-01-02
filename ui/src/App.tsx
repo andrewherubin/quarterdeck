@@ -22,7 +22,7 @@ interface AlertRow { id?: string; type?: string; severity?: string; title?: stri
 interface UsageSummary { calls?: number; inputTokens?: number; outputTokens?: number; reasoningTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; reportedCost?: number; estimatedCost?: number; failures?: number }
 interface Health { status?: string; version?: string; pid?: number; startedAt?: number; home?: string }
 interface Decision { id?: string; chosen_provider?: string; chosen_model?: string; chosen_tier?: string; reason?: string; request_kind?: string; estimated_input_tokens?: number; created_at?: number }
-interface Settings { allowPaid?: boolean; outputReserve?: number; manualModel?: string; retentionDays?: number; warnThreshold?: number; criticalThreshold?: number; logLevel?: string; logRetentionDays?: number; bugfixRepoPath?: string }
+interface Settings { allowPaid?: boolean; outputReserve?: number; manualModel?: string; retentionDays?: number; warnThreshold?: number; criticalThreshold?: number; logLevel?: string; logRetentionDays?: number; bugfixRepoPath?: string; taskTimeoutMs?: number }
 interface UpdateInfo { currentVersion?: string; latestVersion?: string; updateAvailable?: boolean; url?: string; assets?: Array<{ name: string; size: number; url: string }>; error?: string }
 interface DayPoint { day: string; calls: number; tokens: number; cost: number; failures: number }
 
@@ -1068,7 +1068,7 @@ const SettingsPage = memo(function SettingsPage({health, healthErr}: any) {
           <div className="cardHeader"><div><h2 className="cardTitle">Routing</h2><p className="cardSub">Applies to Quarterdeck routing. Restart/plugin reload may be needed for some values.</p></div></div>
           <form onSubmit={save} className="formGrid">
             <div><label>Allow paid models</label><select value={settings.allowPaid ? "true" : "false"} onChange={e=>setSettings({...settings, allowPaid: e.target.value==="true"})}><option value="true">Yes (paid after free/subscription)</option><option value="false">No</option></select></div>
-            <div><label>Output reserve (tokens)</label><input type="number" value={settings.outputReserve ?? 4096} onChange={e=>setSettings({...settings, outputReserve: Number(e.target.value)})} /></div>
+            <div><label>Output reserve (tokens)</label><input type="number" value={settings.outputReserve ?? 4096} onChange={e=>setSettings({...settings, outputReserve: Number(e.target.value)})} /></div><div><label>Task timeout (minutes)</label><input type="number" min="5" max="240" value={settings.taskTimeoutMs ? Math.round(settings.taskTimeoutMs / 60000) : 30} onChange={e=>setSettings({...settings, taskTimeoutMs: Math.max(300000, Math.min(14400000), Number(e.target.value) * 60000)})} /><div className="muted small" style={{marginTop:4}}>5–240 minutes (default: 30). Environment variable QUARTERDECK_TASK_TIMEOUT_MS overrides this setting.</div></div>
             <div><label>Manual model pin (optional)</label><input value={settings.manualModel || ""} onChange={e=>setSettings({...settings, manualModel: e.target.value})} placeholder="provider/model" /></div>
             <div><label>Retention days</label><input type="number" value={settings.retentionDays ?? 90} onChange={e=>setSettings({...settings, retentionDays: Number(e.target.value)})} /></div>
             <div><label>Alert warn / critical</label><div className="split"><input type="number" step="0.01" value={settings.warnThreshold ?? 0.8} onChange={e=>setSettings({...settings, warnThreshold: Number(e.target.value)})} /><input type="number" step="0.01" value={settings.criticalThreshold ?? 0.95} onChange={e=>setSettings({...settings, criticalThreshold: Number(e.target.value)})} /></div></div>
@@ -1107,3 +1107,4 @@ const SettingsPage = memo(function SettingsPage({health, healthErr}: any) {
     </div>
   );
 });
+

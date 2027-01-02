@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Logger } from "../core/logger.js";
+import { getSettings } from "./settings-service.js";
 
 export interface OpencodeRunInput {
   prompt: string;
@@ -89,7 +90,27 @@ export async function runOpencode(input: OpencodeRunInput): Promise<OpencodeRunR
   if (input.sessionID) args.push("--session", input.sessionID);
   args.push(input.prompt);
 
-  const timeoutMs = input.timeoutMs ?? input.timeout ?? Number(process.env.QUARTERDECK_TASK_TIMEOUT_MS ?? 1800000);
+  // Timeout precedence: explicit input > env var > settings > default (30 min)
+  const envTimeout = process.env.QUARTERDECK_TASK_TIMEOUT_MS;
+  let timeoutMs: number;
+  if (input.timeoutMs !== undefined || input.timeout !== undefined) {
+    timeoutMs = input.timeoutMs ?? input.timeout ?? 1800000;
+  } else if (envTimeout !== undefined) {
+    timeoutMs = Number(envTimeout);
+  } else {
+    // Use settings when available (requires database, so only works in daemon context)
+    // Otherwise fall back to default
+    try {
+      const db = (input as any).db; // Optional database for settings lookup
+      if (db && typeof db.prepare === "function") {
+        timeoutMs = getSettings(db).taskTimeoutMs;
+      } else {
+        timeoutMs = 1800000; // default 30 min
+      }
+    } catch {
+      timeoutMs = 1800000; // default 30 min
+    }
+  }
 
   return new Promise<OpencodeRunResult>((resolve) => {
     const startedAt = Date.now();

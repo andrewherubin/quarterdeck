@@ -15,6 +15,7 @@ export interface PlatformSettings {
   logRetentionDays: number;
   bugfixRepoPath: string;
   maxConcurrentTasks: number;
+  taskTimeoutMs: number;
 }
 
 const KEY = "platform.settings";
@@ -23,6 +24,7 @@ const VALID_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
 export function defaultSettings(): PlatformSettings {
   const retentionRaw = Number(process.env.QUARTERDECK_LOG_RETENTION_DAYS ?? 30);
   const contextRaw = Number(process.env.SMART_ROUTER_LMS_CONTEXT ?? 0);
+  const timeoutRaw = Number(process.env.QUARTERDECK_TASK_TIMEOUT_MS ?? 1800000);
   return {
     allowPaid: process.env.SMART_ROUTER_ALLOW_PAID !== "0",
     localModel: process.env.SMART_ROUTER_LOCAL_MODEL || "",
@@ -37,7 +39,16 @@ export function defaultSettings(): PlatformSettings {
     logRetentionDays: Number.isFinite(retentionRaw) && retentionRaw >= 1 ? Math.round(retentionRaw) : 30,
     bugfixRepoPath: (process.env.QUARTERDECK_REPO_PATH ?? "").trim(),
     maxConcurrentTasks: Number(process.env.QUARTERDECK_MAX_CONCURRENT ?? 8) || 8,
+    taskTimeoutMs: clampTimeout(timeoutRaw, 1800000),
   };
+}
+
+/** Clamp timeout to safe range: 5 minutes to 4 hours. */
+function clampTimeout(value: number, fallback: number): number {
+  const min = 5 * 60 * 1000; // 5 minutes
+  const max = 4 * 60 * 60 * 1000; // 4 hours
+  if (!Number.isFinite(value) || value < min || value > max) return fallback;
+  return Math.round(value);
 }
 
 export function getSettings(db: DatabaseSync): PlatformSettings {
@@ -74,6 +85,9 @@ export function updateSettings(db: DatabaseSync, patch: Partial<PlatformSettings
   if (typeof patch.bugfixRepoPath === "string") next.bugfixRepoPath = patch.bugfixRepoPath.trim();
   if (typeof patch.maxConcurrentTasks === "number" && Number.isFinite(patch.maxConcurrentTasks) && patch.maxConcurrentTasks >= 1) {
     next.maxConcurrentTasks = Math.round(patch.maxConcurrentTasks);
+  }
+  if (typeof patch.taskTimeoutMs === "number" && Number.isFinite(patch.taskTimeoutMs)) {
+    next.taskTimeoutMs = clampTimeout(patch.taskTimeoutMs, next.taskTimeoutMs);
   }
   db.prepare(
     `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
