@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { openDatabase } from "../../../src/daemon/db.js";
 import { Executor, recoverInterruptedTasks } from "../../../src/daemon/executor.js";
 import { createTask, getTask } from "../../../src/daemon/task-service.js";
+import { updateSettings } from "../../../src/daemon/settings-service.js";
 
 describe("executor", () => {
   it("runs general tasks in the general workspace", async () => {
@@ -287,6 +288,69 @@ describe("executor", () => {
       expect(prompt).toContain("fix the bug");
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("applies task timeout setting changes made after executor startup", async () => {
+    const db = openDatabase(":memory:");
+    const generalWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "qd-exec-timeout-live-"));
+    const savedEnv = process.env.QUARTERDECK_TASK_TIMEOUT_MS;
+    delete process.env.QUARTERDECK_TASK_TIMEOUT_MS;
+    try {
+      // Executor starts with default 30 min settings.
+      const seen: Array<number | undefined> = [];
+      const executor = new Executor(db, {
+        generalWorkspace,
+        runner: async (input) => {
+          seen.push(input.timeoutMs);
+          return { code: 0, stdout: "", stderr: "", timedOut: false };
+        },
+      });
+
+      // User changes the timeout window to 4 hours through the settings API while daemon is running.
+      updateSettings(db, { taskTimeoutMs: 14400000 });
+
+      const task = createTask(db, { goal: "long running task" });
+      await executor.tick();
+      await executor.waitForIdle();
+
+      expect(seen).toEqual([14400000]);
+      expect(getTask(db, task.id)?.status).toBe("completed");
+    } finally {
+      if (savedEnv !== undefined) process.env.QUARTERDECK_TASK_TIMEOUT_MS = savedEnv;
+      fs.rmSync(generalWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  it("honors QUARTERDECK_TASK_TIMEOUT_MS over the platform settings", async () => {
+    const db = openDatabase(":memory:");
+    const generalWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "qd-exec-timeout-env-"));
+    const savedEnv = process.env.QUARTERDECK_TASK_TIMEOUT_MS;
+    process.env.QUARTERDECK_TASK_TIMEOUT_MS = "7200000";
+    try {
+      updateSettings(db, { taskTimeoutMs: 1800000 });
+      const seen: Array<number | undefined> = [];
+      const executor = new Executor(db, {
+        generalWorkspace,
+        runner: async (input) => {
+          seen.push(input.timeoutMs);
+          return { code: 0, stdout: "", stderr: "", timedOut: false };
+        },
+      });
+
+      const task = createTask(db, { goal: "env timeout task" });
+      await executor.tick();
+      await executor.waitForIdle();
+
+      expect(seen).toEqual([7200000]);
+      expect(getTask(db, task.id)?.status).toBe("completed");
+    } finally {
+      if (savedEnv !== undefined) {
+        process.env.QUARTERDECK_TASK_TIMEOUT_MS = savedEnv;
+      } else {
+        delete process.env.QUARTERDECK_TASK_TIMEOUT_MS;
+      }
+      fs.rmSync(generalWorkspace, { recursive: true, force: true });
     }
   });
 });

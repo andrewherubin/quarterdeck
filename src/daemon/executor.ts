@@ -72,7 +72,7 @@ export class Executor {
   private db: DatabaseSync;
   private maxConcurrent: number;
   private pollMs: number;
-  private timeoutMs: number;
+  private timeoutOverride?: number;
   private model?: string;
   private agent?: string;
   private generalWorkspace: string;
@@ -110,17 +110,23 @@ export class Executor {
       8;
     this.pollMs =
       opts.pollMs ?? opts.pollIntervalMs ?? opts.pollInterval ?? opts.intervalMs ?? opts.interval ?? 500;
-    // Environment variable takes precedence, then settings, then default (30 min)
+    // Precedence: QUARTERDECK_TASK_TIMEOUT_MS env var > explicit option > live platform settings > default.
+    // Settings are resolved per task (not cached here) so changes saved via /api/settings apply
+    // to subsequent tasks without restarting the daemon.
     const envTimeout = process.env.QUARTERDECK_TASK_TIMEOUT_MS;
-    this.timeoutMs = envTimeout !== undefined
+    this.timeoutOverride = envTimeout !== undefined
       ? Number(envTimeout)
-      : (opts.timeoutMs ?? opts.timeout ?? getSettings(this.db).taskTimeoutMs);
+      : (opts.timeoutMs ?? opts.timeout);
     this.model = opts.model;
     this.agent = opts.agent;
     this.generalWorkspace = opts.generalWorkspace ?? generalWorkspaceDir();
     this.useWorktrees = opts.useWorktrees !== false;
     this.logger = opts.logger ?? createLogger({ scope: "executor" });
     this.runner = opts.runner ?? runOpencode;
+  }
+
+  private resolveTimeoutMs(): number {
+    return this.timeoutOverride ?? getSettings(this.db).taskTimeoutMs;
   }
 
   start(db?: DatabaseSync): void {
@@ -277,7 +283,7 @@ export class Executor {
         model: this.model,
         sessionID: normalizedSessionID,
         taskID: task.id,
-        timeoutMs: this.timeoutMs,
+        timeoutMs: this.resolveTimeoutMs(),
         logger: this.logger.child("opencode"),
         onEvent: (event) => this.recordProgress(task.id, event),
       });
