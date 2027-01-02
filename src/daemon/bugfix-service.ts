@@ -200,10 +200,10 @@ export function buildBugfixPrompt(args: BuildBugfixPromptArgs): string {
     "",
     "Your job:",
     "1. Read the diagnostic bundle metadata and search the logs as needed. Trace the failure to a concrete root cause with file:line evidence; do not guess.",
-    "2. Reproduce the problem with a failing test whenever feasible (add a focused regression test).",
+    "2. Add a focused regression test that reproduces the problem, then confirm it passes after your fix.",
     "3. Implement the smallest safe fix that follows existing repository patterns. Avoid unrelated refactors.",
     "4. Run the repository checks that apply: `npm run typecheck`, `npm test`, and `npm run ui:build` if the UI changed (use the repo's equivalents for other projects). Fix failures you introduced.",
-    "5. Report the root cause, files changed, tests run, and any residual risks.",
+    "5. Report the root cause, files changed, tests added, and any residual risks.",
     "",
   ];
 
@@ -393,7 +393,7 @@ export function createBugfixTask(
     title: `Fix: ${title}`.slice(0, 120),
     agent: input.agent ?? "coder",
     scope: { diagnosticsId: diagnosticId, bundlePath, createPR },
-    acceptance: { prRequired: createPR, testsPass: true },
+    acceptance: { prRequired: createPR, testsPass: true, addTests: true },
     policy: { kind: "bugfix", diagnosticsId: diagnosticId, createPR, repoPath },
   });
 

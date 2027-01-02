@@ -393,8 +393,9 @@ export class Executor {
       const criteria: string[] = [];
       if (task.acceptance.prRequired === true) criteria.push("- PR creation is required: open a pull request with your changes.");
       if (task.acceptance.testsPass === true) criteria.push("- All tests must pass before marking the task complete.");
+      if (task.acceptance.addTests === true) criteria.push("- You must add tests to confirm the fix works (regression tests are required).");
       for (const [key, value] of Object.entries(task.acceptance)) {
-        if (key !== "prRequired" && key !== "testsPass") {
+        if (key !== "prRequired" && key !== "testsPass" && key !== "addTests") {
           criteria.push(`- ${key}: ${String(value)}`);
         }
       }
