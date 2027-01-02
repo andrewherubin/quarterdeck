@@ -2,6 +2,34 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import type { DatabaseSync } from "node:sqlite";
+import { createLogger } from "../core/logger.js";
+
+const log = createLogger({ scope: "git-worktree" });
+
+// Simple in-memory cache for worktree listings to avoid redundant git calls
+// within the same operation. Cache expires after 5 seconds.
+const worktreeCache = new Map<string, { entries: WorktreeEntry[]; timestamp: number }>();
+const CACHE_TTL_MS = 5000;
+
+function getCachedWorktrees(projectPath: string): WorktreeEntry[] | null {
+  const cached = worktreeCache.get(projectPath);
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    return cached.entries;
+  }
+  return null;
+}
+
+function setCachedWorktrees(projectPath: string, entries: WorktreeEntry[]): void {
+  worktreeCache.set(projectPath, { entries, timestamp: Date.now() });
+}
+
+export function invalidateWorktreeCache(projectPath?: string): void {
+  if (projectPath) {
+    worktreeCache.delete(projectPath);
+  } else {
+    worktreeCache.clear();
+  }
+}
 
 export interface WorktreeInfo {
   projectPath: string;
@@ -49,20 +77,50 @@ export interface GitHygieneResult {
   errors: string[];
 }
 
-function git(cwd: string, args: string[]): { ok: boolean; output: string } {
-  try {
-    const output = execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      timeout: 20_000,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    return { ok: true, output: output.trim() };
-  } catch (error: any) {
-    const stderr = error?.stderr?.toString?.() ?? error?.message ?? String(error);
-    return { ok: false, output: stderr.trim() };
-  }
+function git(cwd: string, args: string[], opts?: { silent?: boolean; retry?: boolean }): { ok: boolean; output: string } {
+  const attempt = (retryCount: number): { ok: boolean; output: string } => {
+    const start = Date.now();
+    try {
+      const output = execFileSync("git", args, {
+        cwd,
+        encoding: "utf8",
+        timeout: 10_000,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      });
+      const duration = Date.now() - start;
+      if (duration > 2000) {
+        log.debug("git.slow", `Git command took ${duration}ms`, { args: args[0], cwd });
+      }
+      return { ok: true, output: output.trim() };
+    } catch (error: any) {
+      const stderr = error?.stderr?.toString?.() ?? error?.message ?? String(error);
+      const duration = Date.now() - start;
+      const isTimeout = error?.code === "ETIMEDOUT" || error?.status === 124;
+      const isTransient = isTimeout || stderr.toLowerCase().includes("connection") || stderr.toLowerCase().includes("temporarily");
+      
+      if (!opts?.silent) {
+        if (isTimeout) {
+          log.error("git.timeout", `Git command timed out after ${duration}ms`, { args: args[0], cwd, duration });
+        } else {
+          log.debug("git.failed", `Git command failed`, { args: args[0], cwd, duration, error: stderr.slice(0, 200) });
+        }
+      }
+      
+      // Retry transient failures with exponential backoff
+      if (opts?.retry && isTransient && retryCount < 2) {
+        const delay = 200 * Math.pow(2, retryCount);
+        const start = Date.now();
+        while (Date.now() - start < delay) { /* busy wait */ }
+        return attempt(retryCount + 1);
+      }
+      
+      return { ok: false, output: stderr.trim() };
+    }
+  };
+  
+  return attempt(0);
 }
 
 export function isGitRepo(projectPath: string): boolean {
@@ -115,9 +173,20 @@ function checkedOutBranches(projectPath: string): Set<string> {
 }
 
 export function listWorktrees(projectPath: string): WorktreeEntry[] {
-  if (!isGitRepo(projectPath)) return [];
+  const cached = getCachedWorktrees(projectPath);
+  if (cached !== null) return cached;
+
+  if (!isGitRepo(projectPath)) {
+    setCachedWorktrees(projectPath, []);
+    return [];
+  }
+
   const result = git(projectPath, ["worktree", "list", "--porcelain"]);
-  if (!result.ok || !result.output) return [];
+  if (!result.ok || !result.output) {
+    setCachedWorktrees(projectPath, []);
+    return [];
+  }
+
   const entries: WorktreeEntry[] = [];
   for (const block of result.output.split(/\n\n+/)) {
     const entry: WorktreeEntry = { path: "" };
@@ -139,6 +208,8 @@ export function listWorktrees(projectPath: string): WorktreeEntry[] {
   }
   // The first block is the main (primary) worktree.
   if (entries.length > 0) entries[0].isMain = true;
+
+  setCachedWorktrees(projectPath, entries);
   return entries;
 }
 
@@ -250,6 +321,9 @@ function pruneStaleTaskWorktrees(
   // Clean up metadata for worktrees whose directories no longer exist.
   git(projectPath, ["worktree", "prune"]);
 
+  // Invalidate cache after modifying worktrees
+  invalidateWorktreeCache(projectPath);
+
   return { pruned, branches, skipped };
 }
 
@@ -304,11 +378,13 @@ export function syncProjectGit(projectPath: string, db?: DatabaseSync): GitHygie
   result.hasOrigin = origin;
 
   if (origin) {
-    const fetch = git(projectPath, ["fetch", "--prune", "--tags", "origin"]);
+    const fetch = git(projectPath, ["fetch", "--prune", "--tags", "origin"], { retry: true });
     result.fetched = fetch.ok;
     result.prunedRemotes = fetch.ok;
     if (!fetch.ok) {
-      result.errors.push(`fetch failed: ${fetch.output || "unknown error"}`);
+      const errorMsg = `fetch failed: ${fetch.output || "unknown error"}`;
+      result.errors.push(errorMsg);
+      log.error("git.fetch_failed", errorMsg, { projectPath, error: fetch.output.slice(0, 500) });
     }
   } else {
     result.warnings.push("No origin remote; skipped fetch/prune.");
@@ -469,12 +545,13 @@ export function createTaskWorktree(
   // Create the worktree on a new branch based on the resolved base ref.
   // Do NOT touch the main worktree (no checkout / no ff-merge) so this works
   // even when the main working tree is dirty or on a different branch.
-  let add = git(projectPath, ["worktree", "add", "-b", branch, worktreePath, baseRef]);
+  // Retry on transient git failures
+  let add = git(projectPath, ["worktree", "add", "-b", branch, worktreePath, baseRef], { retry: true });
   if (!add.ok) {
     // If the branch name already exists, attach the worktree to it.
     const branchExists = git(projectPath, ["rev-parse", "--verify", `refs/heads/${branch}`]).ok;
     if (branchExists) {
-      add = git(projectPath, ["worktree", "add", worktreePath, branch]);
+      add = git(projectPath, ["worktree", "add", worktreePath, branch], { retry: true });
     }
   }
   if (!add.ok) {
@@ -492,6 +569,9 @@ export function createTaskWorktree(
       error: add.output,
     };
   }
+
+  // Invalidate cache after modifying worktrees
+  invalidateWorktreeCache(projectPath);
 
   return { projectPath, worktreePath, branch, isGit: true, created: true };
 }

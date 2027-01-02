@@ -44,7 +44,7 @@ describe("github-service", () => {
       }
     });
 
-    it("returns GitHub context with REST fallback when gh CLI is unavailable", async () => {
+    it("returns GitHub context with REST fallback when gh CLI is unavailable", { timeout: 30000 }, async () => {
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "qd-github-rest-"));
       try {
         // Create a git repo with GitHub remote

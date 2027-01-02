@@ -23,6 +23,19 @@ Self-hosted agent platform built on top of OpenCode V2.
 Active development. Core daemon, router, plugin integration, task orchestration, and a basic
 dashboard are implemented. See [DESIGN.md](DESIGN.md).
 
+**Current Version:** v0.5.2 (January 2027)
+
+**Recent Improvements:**
+- Comprehensive project roadmap ([ROADMAP.md](ROADMAP.md))
+- Configurable task timeouts with safety clamps (#69)
+- Task retry CLI command (`agentos task retry <id>`) (#61)
+- Single source of truth for agent profiles (#51)
+- Enhanced test coverage and configuration (#67)
+- Bugfix workflow improvements with tests (#70)
+- Orchestrator subagent fixes (#71)
+
+See [CHANGELOG.md](docs/CHANGELOG.md) for full version history.
+
 ## Quick start (dev)
 
 ```sh
@@ -69,6 +82,16 @@ Environment variables (prefix `SMART_ROUTER_` for router settings, `AGENT_PLATFO
 
 Logs are durable JSONL files under `<AGENT_PLATFORM_HOME>/logs/` (daemon daily files, desktop shell
 log) plus the plugin log (`SMART_ROUTER_LOG_FILE`, forwarded to the daemon when connected).
+
+## Documentation
+
+- **[ROADMAP.md](ROADMAP.md)** — Project roadmap, completed features, and future priorities
+- **[CHANGELOG.md](docs/CHANGELOG.md)** — Version history and breaking changes
+- **[TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** — Common issues and solutions
+- **[API-CONTRACT.md](docs/API-CONTRACT.md)** — Complete API reference
+- **[DESIGN.md](DESIGN.md)** — Architecture and design document
+- **[BUGFIX-WORKFLOW.md](docs/BUGFIX-WORKFLOW.md)** — Log-driven bug fix workflow
+- **[AGENT-PROFILES.md](docs/AGENT-PROFILES.md)** — Agent role definitions
 
 ## Isolated dev work
 

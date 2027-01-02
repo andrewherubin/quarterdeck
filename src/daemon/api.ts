@@ -44,6 +44,7 @@ import {
   renewLease,
   reportIssue,
   resolveIssue,
+  getModelHealthSnapshot,
 } from "./router-service.js";
 import {
   cancelTask,
@@ -330,14 +331,203 @@ export async function handleRequest(
     }
 
     if (method === "GET" && pathname === "/api/health") {
-      const body: HealthResponse = {
+      const uptime = Date.now() - (ctx?.startedAt ?? Date.now());
+      const body: HealthResponse & { uptime?: number; checks?: Record<string, unknown> } = {
         status: "ok",
         version: ctx?.version ?? "0.1.0",
         pid: process.pid,
         startedAt: ctx?.startedAt ?? Date.now(),
         home: ctx?.home ?? "",
+        uptime,
       };
+      
+      // Add diagnostic checks for monitoring
+      try {
+        const checks: Record<string, { status: string; message?: string }> = {};
+        
+        // Database health check
+        try {
+          db.prepare("SELECT 1").get();
+          checks.database = { status: "ok" };
+        } catch (error) {
+          checks.database = { 
+            status: "error", 
+            message: error instanceof Error ? error.message : "database check failed",
+          };
+        }
+        
+        // Task queue health check
+        try {
+          const runningCount = db.prepare("SELECT COUNT(*) as count FROM tasks WHERE status = 'running'").get() as { count: number };
+          const queuedCount = db.prepare("SELECT COUNT(*) as count FROM tasks WHERE status = 'queued'").get() as { count: number };
+          checks.tasks = { 
+            status: "ok",
+            message: `running: ${runningCount.count}, queued: ${queuedCount.count}`,
+          };
+        } catch (error) {
+          checks.tasks = { status: "degraded", message: "task stats unavailable" };
+        }
+        
+        // Model health check (cooldowns and issues)
+        try {
+          const modelHealth = getModelHealthSnapshot(db);
+          const activeCooldowns = modelHealth.cooldowns.filter(c => c.until > Date.now()).length;
+          const activeIssues = modelHealth.issues.filter(i => i.until > Date.now() && i.status === "open").length;
+          checks.models = {
+            status: activeIssues > 0 ? "degraded" : "ok",
+            message: `active cooldowns: ${activeCooldowns}, active issues: ${activeIssues}`,
+          };
+        } catch (error) {
+          checks.models = { status: "degraded", message: "model health unavailable" };
+        }
+        
+        // Lease health check
+        try {
+          const activeLeases = db.prepare("SELECT COUNT(*) as count FROM local_leases WHERE expires_at > ?").all(Date.now()) as Array<{ count: number }>;
+          checks.leases = {
+            status: "ok",
+            message: `active: ${activeLeases[0]?.count ?? 0}`,
+          };
+        } catch (error) {
+          checks.leases = { status: "degraded", message: "lease stats unavailable" };
+        }
+        
+        body.checks = checks;
+        
+        // Determine overall status based on checks
+        const hasError = Object.values(checks).some(c => c.status === "error");
+        const hasDegraded = Object.values(checks).some(c => c.status === "degraded");
+        if (hasError) {
+          body.status = "unhealthy" as any;
+        } else if (hasDegraded) {
+          body.status = "degraded" as any;
+        }
+      } catch {
+        // Ignore check failures; keep basic health
+      }
+      
       sendJson(res, 200, body);
+      return;
+    }
+
+    // Enhanced health check for monitoring systems
+    if (method === "GET" && pathname === "/api/health/detailed") {
+      const uptime = Date.now() - (ctx?.startedAt ?? Date.now());
+      const now = Date.now();
+      
+      try {
+        // Gather comprehensive diagnostics
+        const diagnostics = {
+          status: "ok",
+          version: ctx?.version ?? "0.1.0",
+          pid: process.pid,
+          uptime,
+          startedAt: ctx?.startedAt,
+          timestamp: now,
+          metrics: {} as Record<string, unknown>,
+          issues: [] as Array<{ code: string; message: string; severity: "warning" | "error" }>,
+        };
+        
+        // Task metrics
+        try {
+          const taskStats = db.prepare(`
+            SELECT status, COUNT(*) as count 
+            FROM tasks 
+            GROUP BY status
+          `).all() as Array<{ status: string; count: number }>;
+          const taskCounts: Record<string, number> = {};
+          for (const row of taskStats) taskCounts[row.status] = row.count;
+          diagnostics.metrics.tasks = taskCounts;
+          
+          // Check for stuck tasks (running > 2x timeout)
+          const settings = { taskTimeoutMs: 1800000 }; // default 30 min
+          try {
+            // Would need to import getSettings here, using default for now
+          } catch { /* ignore */ }
+          const stuckThreshold = now - (settings.taskTimeoutMs * 2);
+          const stuckTasks = db.prepare(
+            "SELECT id, started_at FROM tasks WHERE status = 'running' AND started_at < ?"
+          ).all(stuckThreshold) as Array<{ id: string; started_at: number }>;
+          if (stuckTasks.length > 0) {
+            diagnostics.issues.push({
+              code: "STUCK_TASKS",
+              message: `${stuckTasks.length} task(s) running longer than expected`,
+              severity: "warning",
+            });
+          }
+        } catch (error) {
+          diagnostics.issues.push({
+            code: "TASK_METRICS_ERROR",
+            message: error instanceof Error ? error.message : "Failed to get task metrics",
+            severity: "error",
+          });
+        }
+        
+        // Session metrics
+        try {
+          const sessionStats = db.prepare(`
+            SELECT status, COUNT(*) as count 
+            FROM sessions 
+            GROUP BY status
+          `).all() as Array<{ status: string; count: number }>;
+          const sessionCounts: Record<string, number> = {};
+          for (const row of sessionStats) sessionCounts[row.status] = row.count;
+          diagnostics.metrics.sessions = sessionCounts;
+        } catch (error) {
+          diagnostics.issues.push({
+            code: "SESSION_METRICS_ERROR",
+            message: error instanceof Error ? error.message : "Failed to get session metrics",
+            severity: "warning",
+          });
+        }
+        
+        // Model health
+        try {
+          const modelHealth = getModelHealthSnapshot(db);
+          diagnostics.metrics.modelCooldowns = modelHealth.cooldowns.length;
+          diagnostics.metrics.modelIssues = modelHealth.issues.length;
+          if (modelHealth.issues.length > 0) {
+            diagnostics.issues.push({
+              code: "MODEL_ISSUES",
+              message: `${modelHealth.issues.length} active model issue(s)`,
+              severity: "warning",
+            });
+          }
+        } catch (error) {
+          diagnostics.issues.push({
+            code: "MODEL_HEALTH_ERROR",
+            message: error instanceof Error ? error.message : "Failed to get model health",
+            severity: "warning",
+          });
+        }
+        
+        // Lease health
+        try {
+          const activeLeases = db.prepare(
+            "SELECT slot, holder_session_id, expires_at FROM local_leases WHERE expires_at > ?"
+          ).all(now) as Array<{ slot: string; holder_session_id: string | null; expires_at: number }>;
+          diagnostics.metrics.activeLeases = activeLeases.length;
+        } catch (error) {
+          diagnostics.issues.push({
+            code: "LEASE_METRICS_ERROR",
+            message: error instanceof Error ? error.message : "Failed to get lease metrics",
+            severity: "warning",
+          });
+        }
+        
+        // Determine overall status
+        if (diagnostics.issues.some(i => i.severity === "error")) {
+          diagnostics.status = "unhealthy";
+        } else if (diagnostics.issues.length > 0) {
+          diagnostics.status = "degraded";
+        }
+        
+        sendJson(res, 200, diagnostics);
+      } catch (error) {
+        sendError(res, 500, "internal_error", "Health check failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       return;
     }
 

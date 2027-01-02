@@ -8,6 +8,7 @@ import { generalWorkspaceDir } from "./paths.js";
 import { createLogger, type Logger } from "../core/logger.js";
 import { createTaskWorktree, isGitRepo } from "./git-worktree-service.js";
 import { getSettings } from "./settings-service.js";
+import { withRetry, createTaskError, createNetworkError, createGitError, logError, isRetryable, QuarterdeckError } from "./error-handling.js";
 
 function ensureSessionID(id: string): string {
   return id.startsWith("ses") ? id : `ses${id}`;
@@ -213,9 +214,43 @@ export class Executor {
         effectiveProjectPath = this.resolveFollowupWorktree(projectPath, followupParentID);
         branch = "(followup)";
       } else {
-        const worktreeInfo = createTaskWorktree(projectPath, task.id, task.title ?? undefined);
-        effectiveProjectPath = worktreeInfo.worktreePath;
-        branch = worktreeInfo.branch;
+        // Retry worktree creation with exponential backoff for transient git issues
+        const worktreeInfo = await withRetry(
+          async () => {
+            const info = await Promise.resolve(createTaskWorktree(projectPath, task.id, task.title ?? undefined));
+            if (info.error) {
+              throw createGitError(`Worktree creation failed: ${info.error}`, {
+                taskID: task.id,
+                projectPath,
+                worktreePath: info.worktreePath,
+              });
+            }
+            return info;
+          },
+          {
+            maxAttempts: 3,
+            baseDelayMs: 200,
+            logger: this.logger.child("worktree-retry"),
+            shouldRetry: (error) => {
+              if (error instanceof QuarterdeckError && error.category === "git") {
+                return error.retryable ?? true;
+              }
+              return false;
+            },
+          },
+        ).catch((error) => {
+          // Return error info instead of throwing
+          const err = error as Error;
+          return {
+            projectPath,
+            worktreePath: projectPath,
+            branch: "(worktree-failed)",
+            isGit: true,
+            created: false,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        });
+
         if (worktreeInfo.error) {
           const message = `Task worktree isolation failed; refusing to run in main project path (${worktreeInfo.error})`;
           this.logger.error("task.worktree_failed", message, {
@@ -227,6 +262,8 @@ export class Executor {
           this.emitEvent("task.failed", task.id, { reason: message });
           return;
         }
+        effectiveProjectPath = worktreeInfo.worktreePath;
+        branch = worktreeInfo.branch;
       }
     }
 
@@ -270,17 +307,51 @@ export class Executor {
           ? policy.sessionID.trim()
           : task.id;
       const normalizedSessionID = ensureSessionID(ocSessionID);
-      const result = await this.runner({
-        prompt,
-        projectPath: effectiveProjectPath,
-        agent: task.agent ?? this.agent,
-        model: this.model,
-        sessionID: normalizedSessionID,
-        taskID: task.id,
-        timeoutMs: this.timeoutMs,
-        logger: this.logger.child("opencode"),
-        onEvent: (event) => this.recordProgress(task.id, event),
-      });
+      
+      // Run with retry logic for transient network/runner failures
+      const result = await withRetry(
+        async () => {
+          try {
+            return await this.runner({
+              prompt,
+              projectPath: effectiveProjectPath,
+              agent: task.agent ?? this.agent,
+              model: this.model,
+              sessionID: normalizedSessionID,
+              taskID: task.id,
+              timeoutMs: this.timeoutMs,
+              logger: this.logger.child("opencode"),
+              onEvent: (event) => this.recordProgress(task.id, event),
+            });
+          } catch (error) {
+            // Wrap runner errors in structured format
+            if (error instanceof QuarterdeckError) throw error;
+            const err = error as Error;
+            // Network-related errors are retryable
+            if (err.message.includes("network") || err.message.includes("connection") || err.message.includes("timeout")) {
+              throw createNetworkError(`OpenCode runner failed: ${err.message}`, {
+                taskID: task.id,
+                sessionID: normalizedSessionID,
+              }, error);
+            }
+            throw createTaskError(`OpenCode runner failed: ${err.message}`, {
+              taskID: task.id,
+              sessionID: normalizedSessionID,
+            }, error);
+          }
+        },
+        {
+          maxAttempts: 2, // Conservative: only one retry for task execution
+          baseDelayMs: 1000,
+          logger: this.logger.child("runner-retry"),
+          shouldRetry: (error, attempt) => {
+            // Don't retry if already exceeded timeout
+            if (attempt >= 2) return false;
+            // Retry on network issues, not on task logic failures
+            return isRetryable(error, { retryableCodes: ["network_unreachable", "timeout", "econnrefused", "econnreset"] });
+          },
+        },
+      );
 
       // If the task was cancelled while running, don't overwrite the terminal
       // cancelled state with a late completion/failure result.
@@ -340,7 +411,17 @@ export class Executor {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.error("task.failed", "Task execution threw an error", { taskID: task.id, sessionID }, error);
+      const structuredError = error instanceof QuarterdeckError ? error : undefined;
+      
+      // Log with full structured context
+      logError(this.logger, "executor", "Task execution threw an error", error, {
+        taskID: task.id,
+        sessionID,
+        category: structuredError?.category,
+        code: structuredError?.code,
+        retryable: structuredError?.retryable,
+      });
+      
       updateTaskStatus(this.db, task.id, "failed", { reason: message });
       const endedAt = Date.now();
       try {
@@ -350,7 +431,12 @@ export class Executor {
       } catch {
         // ignore
       }
-      this.emitEvent("task.failed", task.id, { sessionID, reason: message });
+      this.emitEvent("task.failed", task.id, { 
+        sessionID, 
+        reason: message,
+        errorCode: structuredError?.code,
+        errorCategory: structuredError?.category,
+      });
     }
   }
 
@@ -649,14 +735,45 @@ export function recoverInterruptedTasks(db: DatabaseSync): number {
       for (const sid of interruptedSessionIDs) stmt.run(now, now, sid);
     }
     sessionCount = activeSessions.length;
-    if (taskCount > 0 || sessionCount > 0) {
+    
+    // Clean up stale local model leases held by interrupted sessions
+    const staleLeasesCleaned = cleanupStaleLeases(db, interruptedSessionIDs, now);
+    
+    if (taskCount > 0 || sessionCount > 0 || staleLeasesCleaned > 0) {
       // Log recovery details for debugging; use a simple console since this runs before log service in some callers.
-      console.log(`[recovery] interrupted ${taskCount} task(s) and ${sessionCount} session(s)`);
+      console.log(`[recovery] interrupted ${taskCount} task(s), ${sessionCount} session(s), cleaned ${staleLeasesCleaned} lease(s)`);
       for (const t of runningTasks) console.log(`[recovery] task interrupted: ${t.id} ${t.title}`);
       for (const s of activeSessions) console.log(`[recovery] session interrupted: ${s.id} task=${s.task_id}`);
     }
     return taskCount;
-  } catch {
+  } catch (error) {
+    console.error("[recovery] Failed to recover interrupted tasks:", error instanceof Error ? error.message : String(error));
     return 0;
   }
+}
+
+/**
+ * Clean up local model leases held by sessions that were interrupted.
+ * This allows other sessions to acquire those leases after daemon restart.
+ */
+function cleanupStaleLeases(db: DatabaseSync, interruptedSessionIDs: Set<string>, _now: number): number {
+  let cleaned = 0;
+  try {
+    // Find leases held by interrupted sessions
+    const staleLeases = db.prepare(
+      "SELECT slot, holder_session_id, holder_request_id FROM local_leases"
+    ).all() as Array<{ slot: string; holder_session_id: string | null; holder_request_id: string | null }>;
+    
+    for (const lease of staleLeases) {
+      const holderID = lease.holder_session_id ?? lease.holder_request_id;
+      if (holderID && interruptedSessionIDs.has(holderID)) {
+        db.prepare("DELETE FROM local_leases WHERE slot = ?").run(lease.slot);
+        cleaned++;
+        console.log(`[recovery] released stale lease: ${lease.slot} (held by ${holderID})`);
+      }
+    }
+  } catch (error) {
+    console.error("[recovery] Lease cleanup failed:", error instanceof Error ? error.message : String(error));
+  }
+  return cleaned;
 }

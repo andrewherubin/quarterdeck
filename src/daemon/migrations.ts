@@ -334,4 +334,33 @@ CREATE TABLE IF NOT EXISTS diagnostics (
 CREATE INDEX IF NOT EXISTS idx_diagnostics_created ON diagnostics(created_at);
 `,
   },
+  {
+    version: 4,
+    name: "performance_indexes",
+    sql: `
+-- Indexes for metrics and usage queries
+CREATE INDEX IF NOT EXISTS idx_model_calls_started ON model_calls(started_at);
+CREATE INDEX IF NOT EXISTS idx_model_calls_tier ON model_calls(tier);
+CREATE INDEX IF NOT EXISTS idx_model_calls_status ON model_calls(status);
+CREATE INDEX IF NOT EXISTS idx_model_calls_agent ON model_calls(agent);
+CREATE INDEX IF NOT EXISTS idx_model_calls_latency ON model_calls(latency_ms);
+
+-- Composite indexes for common query patterns
+CREATE INDEX IF NOT EXISTS idx_model_calls_status_started ON model_calls(status, started_at);
+CREATE INDEX IF NOT EXISTS idx_model_calls_provider_started ON model_calls(provider_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_model_calls_tier_started ON model_calls(tier, started_at);
+
+-- Indexes for decisions table
+CREATE INDEX IF NOT EXISTS idx_decisions_created ON decisions(created_at);
+CREATE INDEX IF NOT EXISTS idx_decisions_origin ON decisions(origin);
+CREATE INDEX IF NOT EXISTS idx_decisions_kind ON decisions(request_kind);
+
+-- Indexes for cooldowns (hot path for routing)
+CREATE INDEX IF NOT EXISTS idx_cooldowns_until ON cooldowns(until);
+
+-- Indexes for usage_daily aggregations
+CREATE INDEX IF NOT EXISTS idx_usage_daily_day ON usage_daily(day);
+CREATE INDEX IF NOT EXISTS idx_usage_daily_provider ON usage_daily(provider_id);
+`,
+  },
 ];

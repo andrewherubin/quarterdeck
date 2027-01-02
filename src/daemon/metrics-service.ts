@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { now, logIfSlow } from "../core/perf-timing.js";
 
 function coarseTier(tier: unknown): string {
   const t = String(tier ?? "").toLowerCase();
@@ -10,6 +11,8 @@ function coarseTier(tier: unknown): string {
 }
 
 export function overviewMetrics(db: DatabaseSync) {
+  const start = now();
+  
   const byTier = db.prepare(`
     SELECT tier, COUNT(*) as calls,
       SUM(input_tokens) as inputTokens,
@@ -137,6 +140,8 @@ export function overviewMetrics(db: DatabaseSync) {
     successRate: totalCalls > 0 ? (totalCalls - totalFailures) / totalCalls : 0,
     cacheHitRate: Number(totals.totalTokens ?? 0) > 0 ? Number(totals.cacheReadTokens ?? 0) / Number(totals.totalTokens ?? 0) : 0,
   };
+
+  logIfSlow("metrics.overview", now() - start, 50);
 
   return {
     byTier,

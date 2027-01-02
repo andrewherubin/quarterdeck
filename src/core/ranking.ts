@@ -14,6 +14,7 @@ import {
 
 export { isLocalProvider };
 import { fitsContext as fitsContextEstimate } from "./estimate.js";
+import { now, logIfSlow } from "./perf-timing.js";
 
 export interface RankingOptions {
   now: number;
@@ -45,6 +46,51 @@ export const TIER_SUBSCRIPTION = 2;
 export const TIER_PAID = 3;
 
 const BLOCKED_STATUS = new Set(["disabled", "inactive", "unavailable", "deprecated", "removed"]);
+
+// Pre-compiled regex patterns for model family detection (order matters - first match wins)
+const FAMILY_BASES: Array<[RegExp, number]> = [
+  [/\bdeepseek\b/, 78],
+  [/\bglm\b/, 76],
+  [/\bkimi\b/, 76],
+  [/\bmuse\b/, 74],
+  [/\bqwen\b/, 74],
+  [/\bgemini\b/, 74],
+  [/\bclaude\b/, 74],
+  [/\bgpt\b/, 74],
+  [/\bgrok\b/, 74],
+  [/\bnemotron\b/, 72],
+  [/\bmimo\b/, 72],
+  [/\bminimax\b/, 70],
+  [/\bhy4\b|\bhy-flash\b/, 70],
+  [/\bflint\b/, 68],
+  [/\biceman\b/, 68],
+  [/\bgemma\b/, 68],
+  [/\blongcat\b/, 68],
+  [/\bstep\b/, 68],
+  [/\bhermes\b/, 68],
+  [/\bsubq\b|\bsavant\b/, 66],
+  [/\bmistral\b/, 66],
+  [/\bintellect\b/, 64],
+  [/\bparticle\b/, 64],
+  [/\btoolcall\b/, 64],
+  [/\bllama\b/, 62],
+  [/\bbig[- ]?pickle\b/, 62],
+  [/\bphi\b/, 58],
+  [/\blfm\b/, 42],
+  [/\bauto\b|\bfusion\b|\bpareto\b/, 45],
+];
+
+// Pre-compiled feature detection patterns
+const FLASH_PATTERN = /\b(flash|fast|lightning|mini|nano|haiku|lite|air)\b/;
+const PRO_PATTERN = /\b(pro|max|ultra|opus|sonnet|plus|heavy|super|frontier|large)\b/;
+const REASON_PATTERN = /\b(reasoning|reasoner|thinking|think|r1|qwq|o1|o3|o4)\b|deepseek-r/;
+const CODER_PATTERN = /\b(coder|coding|toolcall|devstral|swe)\b|pareto-code/;
+const VISION_PATTERN = /\b(vl|vision|omni|multimodal)\b/;
+const TINY_PATTERN = /\b[0-4](?:\.\d+)?b\b/;
+const LIGHTNING_PATTERN = /\blightning\b/;
+
+// Pre-compiled task-specific patterns
+const CODING_FAMILIES = /(?:deepseek|glm|kimi|mimo|qwen|minimax|gpt|claude)/;
 
 // Local provider detection lives in types.ts (shared with candidateFromRef). It is based on
 // known local provider IDs, never on loopback base URL: users run ordinary OpenAI-compatible
@@ -209,40 +255,15 @@ interface ModelFlags {
   lightning: boolean;
 }
 
-const FAMILY_BASES: [RegExp, number][] = [
-  [/\bdeepseek\b/, 78],
-  [/\bglm\b/, 76],
-  [/\bkimi\b/, 76],
-  [/\bmuse\b/, 74],
-  [/\bqwen\b/, 74],
-  [/\bgemini\b/, 74],
-  [/\bclaude\b/, 74],
-  [/\bgpt\b/, 74],
-  [/\bgrok\b/, 74],
-  [/\bnemotron\b/, 72],
-  [/\bmimo\b/, 72],
-  [/\bminimax\b/, 70],
-  [/\bhy4\b|\bhy-flash\b/, 70],
-  [/\bflint\b/, 68],
-  [/\biceman\b/, 68],
-  [/\bgemma\b/, 68],
-  [/\blongcat\b/, 68],
-  [/\bstep\b/, 68],
-  [/\bhermes\b/, 68],
-  [/\bdeepseek\b/, 78],
-  [/\bsubq\b|\bsavant\b/, 66],
-  [/\bmistral\b/, 66],
-  [/\bintellect\b/, 64],
-  [/\bparticle\b/, 64],
-  [/\btoolcall\b/, 64],
-  [/\bllama\b/, 62],
-  [/\bbig[- ]?pickle\b/, 62],
-  [/\bphi\b/, 58],
-  [/\blfm\b/, 42],
-  [/\bauto\b|\bfusion\b|\bpareto\b/, 45],
-];
+// Cache model flags by candidate key to avoid re-computation
+const flagsCache = new Map<string, ModelFlags>();
+const MAX_FLAGS_CACHE = 200;
 
 function flagsFor(candidate: Candidate): ModelFlags {
+  // Check cache first
+  const cached = flagsCache.get(candidate.key);
+  if (cached) return cached;
+  
   const text = `${candidate.providerID} ${candidate.id} ${candidate.name} ${candidate.family ?? ""}`.toLowerCase();
   let base = 55;
   for (const [pattern, value] of FAMILY_BASES) {
@@ -251,16 +272,25 @@ function flagsFor(candidate: Candidate): ModelFlags {
       break;
     }
   }
-  return {
+  const result: ModelFlags = {
     base,
-    flash: /\b(flash|fast|lightning|mini|nano|haiku|lite|air)\b/.test(text),
-    pro: /\b(pro|max|ultra|opus|sonnet|plus|heavy|super|frontier|large)\b/.test(text),
-    reason: /\b(reasoning|reasoner|thinking|think|r1|qwq|o1|o3|o4)\b|deepseek-r/.test(text),
-    coder: /\b(coder|coding|toolcall|devstral|swe)\b|pareto-code/.test(text),
-    visionName: /\b(vl|vision|omni|multimodal)\b/.test(text),
-    tiny: /\b[0-4](?:\.\d+)?b\b/.test(text),
-    lightning: /\blightning\b/.test(text),
+    flash: FLASH_PATTERN.test(text),
+    pro: PRO_PATTERN.test(text),
+    reason: REASON_PATTERN.test(text),
+    coder: CODER_PATTERN.test(text),
+    visionName: VISION_PATTERN.test(text),
+    tiny: TINY_PATTERN.test(text),
+    lightning: LIGHTNING_PATTERN.test(text),
   };
+  
+  // Update cache with LRU eviction
+  if (flagsCache.size >= MAX_FLAGS_CACHE) {
+    const firstKey = flagsCache.keys().next().value;
+    if (firstKey) flagsCache.delete(firstKey);
+  }
+  flagsCache.set(candidate.key, result);
+  
+  return result;
 }
 
 /** Capability/quality heuristic. Exposed for tests and tuning; higher is better. */
@@ -280,10 +310,6 @@ export function scoreModel(candidate: Candidate, analysis: PromptAnalysis): numb
   const heavySession = projected > 120_000;
   const longCtx = context >= 1_000_000 ? 2 : context >= 500_000 ? 1 : 0;
   const sessionCtxPenalty = heavySession && context < 200_000 ? -4 : 0;
-  // An oversized context window does not answer better, but it lets a session keep growing
-  // instead of compacting (each step re-sends the whole history) and charges/budgets for the
-  // full window. Penalize it so a tight context fit is preferred and OpenCode compacts sooner.
-  // `explore` is exempt: it wants long-context coverage to scan a repository in one pass.
   const outputReserve = analysis.outputReserve ?? (candidate.local ? 1024 : 4096);
   const required = projected + outputReserve;
   const oversizePenalty =
@@ -297,50 +323,17 @@ export function scoreModel(candidate: Candidate, analysis: PromptAnalysis): numb
 
   switch (analysis.kind) {
     case "coding":
-      return (
-        raw +
-        (flags.coder ? 3 : 0) +
-        (/(?:deepseek|glm|kimi|mimo|qwen|minimax|gpt|claude)/.test(text) ? 6 : 0) +
-        (flags.tiny ? -8 : 0) +
-        ctxBonus
-      );
+      return raw + (flags.coder ? 3 : 0) + (CODING_FAMILIES.test(text) ? 6 : 0) + (flags.tiny ? -8 : 0) + ctxBonus;
     case "reasoning":
       return raw + (flags.reason ? 4 : 0) + (flags.pro ? 3 : 0) + (flags.tiny ? -8 : 0) + ctxBonus;
     case "writing":
       return raw * 0.85 + bonus * 0.15 + (flags.pro ? 1 : 0) - (flags.coder ? 3 : 0) - (flags.tiny ? 4 : 0) + ctxBonus * 0.5;
     case "quick":
-      return (
-        raw * 0.5 +
-        (flags.flash ? 8 : 0) +
-        (flags.lightning ? 4 : 0) +
-        (flags.tiny ? 2 : 0) -
-        (flags.pro ? 2 : 0) -
-        // Reasoning models burn huge reasoning-token counts on trivial prompts.
-        (flags.reason ? 6 : 0)
-      );
+      return raw * 0.5 + (flags.flash ? 8 : 0) + (flags.lightning ? 4 : 0) + (flags.tiny ? 2 : 0) - (flags.pro ? 2 : 0) - (flags.reason ? 6 : 0);
     case "vision":
-      return (
-        flags.base +
-        bonus +
-        (hasImage ? 5 : 0) +
-        (hasVideo ? 2 : 0) +
-        (hasAudio ? 1 : 0) +
-        (hasPdf ? 1 : 0) +
-        (flags.visionName ? 4 : 0) +
-        (flags.tiny ? -6 : 0) +
-        ctxBonus
-      );
+      return raw + bonus + (hasImage ? 5 : 0) + (hasVideo ? 2 : 0) + (hasAudio ? 1 : 0) + (hasPdf ? 1 : 0) + (flags.visionName ? 4 : 0) + (flags.tiny ? -6 : 0) + ctxBonus;
     case "explore":
-      return (
-        raw * 0.5 +
-        (flags.flash ? 6 : 0) +
-        (flags.lightning ? 6 : 0) +
-        (flags.coder ? 1 : 0) +
-        (context >= 1_000_000 ? 5 : context >= 500_000 ? 3 : 0) -
-        (flags.tiny ? 4 : 0) -
-        // Reasoning models burn huge reasoning-token counts on read-only exploration.
-        (flags.reason ? 4 : 0)
-      );
+      return raw * 0.5 + (flags.flash ? 6 : 0) + (flags.lightning ? 6 : 0) + (flags.coder ? 1 : 0) + (context >= 1_000_000 ? 5 : context >= 500_000 ? 3 : 0) - (flags.tiny ? 4 : 0) - (flags.reason ? 4 : 0);
     case "general":
     default:
       return raw + (flags.pro ? 2 : 0) + (flags.tiny ? -4 : 0) + ctxBonus;
@@ -386,7 +379,8 @@ export function rankCandidates(
   state: RouterState,
   options: RankingOptions,
 ): RankedCandidate[] {
-  const { now, allowPaid, excludeKeys, onlyNotCooling } = options;
+  const start = now();
+  const { now: nowMs, allowPaid, excludeKeys, onlyNotCooling } = options;
 
   let pool = candidates.filter((candidate) => {
     if (excludeKeys?.has(candidate.key)) return false;
@@ -407,7 +401,7 @@ export function rankCandidates(
 
   const ranked: RankedCandidate[] = [];
   for (const candidate of pool) {
-    const active = activeCooldown(state, candidate, now);
+    const active = activeCooldown(state, candidate, nowMs);
     const cooled = Boolean(active);
     if (onlyNotCooling && cooled) continue;
     const quality = scoreModel(candidate, analysis);
@@ -424,13 +418,6 @@ export function rankCandidates(
   }
 
   const preferLocal = localPreferredFor(analysis);
-  // For non-quick tasks local is a fallback after cloud tiers, but still ahead of metered paid
-  // models (local is free). Free and subscription candidates rank side by side on capability for
-  // real work: a capable subscription model beats a weak free one, while a strong free model
-  // still beats a weak subscription one. Crucially, a free model must not be bumped ahead of a
-  // subscription model simply for being free: a subscriber's dedicated `opencode-go` capacity is
-  // preferable to the shared, rate-limited free bucket (whose daily "Free usage limit reached"
-  // refusal otherwise strands sessions even though a subscription is available).
   const order = (candidate: Candidate): number => {
     if (preferLocal) return candidate.tier;
     if (candidate.local) return TIER_SUBSCRIPTION + 0.5;
@@ -440,7 +427,6 @@ export function rankCandidates(
   ranked.sort((a, b) => {
     if (a.cooled !== b.cooled) return a.cooled ? 1 : -1;
     if (a.cooled && b.cooled) {
-      // When everything left is cooling, prefer whatever recovers soonest.
       const untilA = a.cooldownUntil ?? Number.POSITIVE_INFINITY;
       const untilB = b.cooldownUntil ?? Number.POSITIVE_INFINITY;
       if (untilA !== untilB) return untilA - untilB;
@@ -454,6 +440,8 @@ export function rankCandidates(
     if (priceA !== priceB) return priceA - priceB;
     return a.candidate.key.localeCompare(b.candidate.key);
   });
+  
+  logIfSlow("rank", now() - start, 5);
   return ranked;
 }
 
