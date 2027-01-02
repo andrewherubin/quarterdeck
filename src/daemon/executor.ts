@@ -7,6 +7,7 @@ import { runOpencode } from "./opencode-runner.js";
 import { generalWorkspaceDir } from "./paths.js";
 import { createLogger, type Logger } from "../core/logger.js";
 import { createTaskWorktree, isGitRepo } from "./git-worktree-service.js";
+import { getSettings } from "./settings-service.js";
 
 function ensureSessionID(id: string): string {
   return id.startsWith("ses") ? id : `ses${id}`;
@@ -109,7 +110,11 @@ export class Executor {
       8;
     this.pollMs =
       opts.pollMs ?? opts.pollIntervalMs ?? opts.pollInterval ?? opts.intervalMs ?? opts.interval ?? 500;
-    this.timeoutMs = opts.timeoutMs ?? opts.timeout ?? Number(process.env.QUARTERDECK_TASK_TIMEOUT_MS ?? 1800000);
+    // Environment variable takes precedence, then settings, then default (30 min)
+    const envTimeout = process.env.QUARTERDECK_TASK_TIMEOUT_MS;
+    this.timeoutMs = envTimeout !== undefined
+      ? Number(envTimeout)
+      : (opts.timeoutMs ?? opts.timeout ?? getSettings(this.db).taskTimeoutMs);
     this.model = opts.model;
     this.agent = opts.agent;
     this.generalWorkspace = opts.generalWorkspace ?? generalWorkspaceDir();
@@ -393,8 +398,9 @@ export class Executor {
       const criteria: string[] = [];
       if (task.acceptance.prRequired === true) criteria.push("- PR creation is required: open a pull request with your changes.");
       if (task.acceptance.testsPass === true) criteria.push("- All tests must pass before marking the task complete.");
+      if (task.acceptance.addTests === true) criteria.push("- You must add tests to confirm the fix works (regression tests are required).");
       for (const [key, value] of Object.entries(task.acceptance)) {
-        if (key !== "prRequired" && key !== "testsPass") {
+        if (key !== "prRequired" && key !== "testsPass" && key !== "addTests") {
           criteria.push(`- ${key}: ${String(value)}`);
         }
       }
