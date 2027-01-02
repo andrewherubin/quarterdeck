@@ -630,7 +630,8 @@ const AgentsPage = memo(function AgentsPage({tasks, projects, selectedTaskId, se
       } catch { /* ignore */ }
     };
     load();
-    const id = setInterval(load, 3000);
+    // Reduced polling interval for task events
+    const id = setInterval(load, 10_000);
     return () => { cancelled = true; clearInterval(id); };
   }, [selectedTaskId]);
   const progress = useMemo(() => events.filter(e => e.type === "task.progress").map(e => { try { return { ts: e.created_at, ...JSON.parse(e.data || "{}") }; } catch { return { ts: e.created_at, kind: "event" }; } }), [events]);
@@ -677,18 +678,27 @@ const AgentsPage = memo(function AgentsPage({tasks, projects, selectedTaskId, se
   const isDismissed = (t: Task) => parsePolicy(t.policy).dismissed === true;
   const isRecentOrActive = (t: Task) => t.status === "running" || t.status === "queued" || ((t.updated_at || t.created_at || 0) > now - RECENT_MS);
   // Show all non-followup tasks for the main grid; follow-ups are shown separately
-  const visible = (tasks as Task[]).filter(t => !isFollowupTask(t) && (showAll || (!isDismissed(t) && isRecentOrActive(t))));
+  const visible = useMemo(() => {
+    return (tasks as Task[]).filter(t => !isFollowupTask(t) && (showAll || (!isDismissed(t) && isRecentOrActive(t))));
+  }, [tasks, showAll]);
   // Group by work stream: root task + subagents (not follow-ups)
-  const roots = visible.filter((t:Task) => !t.parent_task_id || !visible.some((x:Task)=>x.id===t.parent_task_id));
-  const byProject = new Map<string, Task[]>();
-  for (const t of roots) {
-    const key = t.project_id || "__general__";
-    const arr = byProject.get(key) || [];
-    arr.push(t);
-    byProject.set(key, arr);
-  }
+  const roots = useMemo(() => {
+    return visible.filter((t:Task) => !t.parent_task_id || !visible.some((x:Task)=>x.id===t.parent_task_id));
+  }, [visible]);
+  const byProject = useMemo(() => {
+    const map = new Map<string, Task[]>();
+    for (const t of roots) {
+      const key = t.project_id || "__general__";
+      const arr = map.get(key) || [];
+      arr.push(t);
+      map.set(key, arr);
+    }
+    return map;
+  }, [roots]);
   const projectName = (id: string) => id === "__general__" ? "General (no project)" : ((projects || []).find((p:Project)=>p.id===id)?.name || "Project");
-  const groups = Array.from(byProject.entries()).sort((a,b) => (a[0] === "__general__" ? 1 : b[0] === "__general__" ? -1 : projectName(a[0]).localeCompare(projectName(b[0]))));
+  const groups = useMemo(() => {
+    return Array.from(byProject.entries()).sort((a,b) => (a[0] === "__general__" ? 1 : b[0] === "__general__" ? -1 : projectName(a[0]).localeCompare(projectName(b[0]))));
+  }, [byProject]);
 
   // high-level "what it's doing" = latest text/reasoning progress, else result
   const latestText = useMemo(() => [...progress].reverse().find((p:any) => (p.kind === "text" || p.kind === "reasoning") && p.text)?.text, [progress]);

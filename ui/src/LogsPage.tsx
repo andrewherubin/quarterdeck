@@ -106,7 +106,7 @@ function filterParams(options: {
 }
 
 export function LogsPage({ onOpenTask }: { onOpenTask: (taskId: string) => void }) {
-  const [level, setLevel] = useState("");
+  const [level, setLevel] = useState("error"); // Default to errors only
   const [sinceWindow, setSinceWindow] = useState("24h");
   const [scope, setScope] = useState("");
   const [q, setQ] = useState("");
@@ -128,6 +128,9 @@ export function LogsPage({ onOpenTask }: { onOpenTask: (taskId: string) => void 
 
   const inFlight = useRef(false);
 
+  // Minimal mode: show only recent errors/warns by default
+  const [minimalMode, setMinimalMode] = useState(true);
+
   // Debounce free-text filters so typing doesn't fire a request per keystroke.
   // Level / time-window changes stay immediate via their direct deps below.
   const [debouncedQ, setDebouncedQ] = useState(q);
@@ -140,7 +143,10 @@ export function LogsPage({ onOpenTask }: { onOpenTask: (taskId: string) => void 
     inFlight.current = true;
     setLoading(true);
     try {
-      const params = filterParams({ level, sinceWindow, scope: debouncedScope, q: debouncedQ, limit: 300 });
+      // Minimal mode: limit to 50 records, error level only
+      const limit = minimalMode ? 50 : 300;
+      const effectiveLevel = minimalMode ? "error" : level;
+      const params = filterParams({ level: effectiveLevel, sinceWindow, scope: debouncedScope, q: debouncedQ, limit });
       const data = await getJson<LogsResponse>(`/api/logs?${params.toString()}`);
       setRecords(data.items || []);
       setMeta({ dir: data.dir, level: data.level, retentionDays: data.retentionDays });
@@ -151,29 +157,32 @@ export function LogsPage({ onOpenTask }: { onOpenTask: (taskId: string) => void 
       inFlight.current = false;
       setLoading(false);
     }
-  }, [level, sinceWindow, debouncedScope, debouncedQ]);
+  }, [level, sinceWindow, debouncedScope, debouncedQ, minimalMode]);
 
   const loadDiagnostics = useCallback(async () => {
     try {
-      const data = await getJson<{ items: DiagnosticRow[] }>("/api/diagnostics?limit=20");
+      const limit = minimalMode ? 5 : 20;
+      const data = await getJson<{ items: DiagnosticRow[] }>(`/api/diagnostics?limit=${limit}`);
       setDiagnostics(data.items || []);
     } catch {
       // diagnostics list is best-effort
     }
-  }, []);
+  }, [minimalMode]);
 
   useEffect(() => {
     void loadLogs();
   }, [loadLogs]);
 
   useEffect(() => {
-    const id = setInterval(() => void loadLogs(), 10_000);
+    // Reduced polling interval for better performance
+    const id = setInterval(() => void loadLogs(), 30_000);
     return () => clearInterval(id);
   }, [loadLogs]);
 
   useEffect(() => {
     void loadDiagnostics();
-    const id = setInterval(() => void loadDiagnostics(), 15_000);
+    // Reduced polling interval for diagnostics
+    const id = setInterval(() => void loadDiagnostics(), 60_000);
     return () => clearInterval(id);
   }, [loadDiagnostics]);
 
@@ -253,6 +262,15 @@ export function LogsPage({ onOpenTask }: { onOpenTask: (taskId: string) => void 
             <p className="cardSub">{summary || "Structured JSONL logs from daemon, executor, plugin, and desktop."}</p>
           </div>
           <div className="split">
+            <label className="muted small" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={minimalMode}
+                onChange={(e) => setMinimalMode(e.target.checked)}
+                style={{ width: "auto" }}
+              />
+              Minimal view
+            </label>
             <button type="button" className="btn ghost" onClick={() => void loadLogs()} disabled={loading}>
               {loading ? "Loading..." : "Reload"}
             </button>
@@ -293,6 +311,11 @@ export function LogsPage({ onOpenTask }: { onOpenTask: (taskId: string) => void 
           </div>
         </div>
         {error && <div className="msg error">{error}</div>}
+        {minimalMode && (
+          <div className="msg small" style={{ marginTop: 12, background: "#1a2332", border: "1px solid #3a4a6b" }}>
+            <strong>Minimal view active:</strong> Showing last 50 error-level records. Uncheck "Minimal view" or adjust filters to see more.
+          </div>
+        )}
       </div>
 
       <div className="grid twoEven">
