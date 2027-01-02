@@ -95,6 +95,7 @@ const executor = new Executor(db, {
   generalWorkspace,
   useWorktrees: true,
   logger: logs.child("executor"),
+  timeoutMs: settings.taskTimeoutMs,
 });
 
 logs.log("info", "daemon", "daemon.starting", "Quarterdeck daemon starting", {
